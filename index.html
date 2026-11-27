@@ -160,10 +160,11 @@ async function generate() {
   if (cache.key === key && cache.blob) return cache;
   setStatus('Loading voice engine…'); setProg(0);
   const t = await loadPiper();
-  setStatus('Downloading voice (first time only)…');
-  await t.download(voiceId, p => { if (p && p.total) setProg(Math.round(p.loaded * 100 / p.total)); });
-  setStatus('Creating audio… long text can take a while.'); setProg(null);
-  const blob = await t.predict({ text, voiceId });
+  setStatus('Downloading voice (first time can take a minute)…');
+  // predict() fetches the voice itself and works even where Safari cannot cache it
+  const blob = await t.predict({ text, voiceId }, p => {
+    if (p && p.total) { setProg(Math.round(p.loaded * 100 / p.total)); if (p.loaded >= p.total) { setStatus('Creating audio… long text can take a while.'); setProg(null); } }
+  });
   if (cache.url) URL.revokeObjectURL(cache.url);
   cache = { key, blob, url: URL.createObjectURL(blob) };
   return cache;
