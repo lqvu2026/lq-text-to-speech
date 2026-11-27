@@ -96,6 +96,8 @@ async function loadPiper() {
   return tts;
 }
 
+const isPiper = () => voiceEl.value.startsWith('piper:');
+
 // ---- Device voices (Web Speech API; play only) ----
 const synth = window.speechSynthesis;
 let deviceVoices = [];
@@ -130,7 +132,6 @@ function buildVoiceList() {
 if (synth) { loadDeviceVoices(); synth.onvoiceschanged = loadDeviceVoices; }
 buildVoiceList();
 
-const isPiper = () => voiceEl.value.startsWith('piper:');
 function updateNote() {
   $('voiceNote').textContent = isPiper()
     ? 'Plays and downloads as a WAV file. Works offline after the first download.'
