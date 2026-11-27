@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LQ Text to Speech</title>
+<link rel="icon" type="image/png" href="lq-text-to-speech-icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="lq-text-to-speech-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LQ TTS">
+<style>
+  :root { --bg:#f4f6fb; --card:#fff; --ink:#1c2333; --muted:#6b7490; --accent:#2f5bea; --accent2:#e8eefe; --line:#dde2ee; --danger:#c0392b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10131c; --card:#1a1f2d; --ink:#e8ecf6; --muted:#98a1bb; --accent:#6d8dff; --accent2:#252d45; --line:#2b3350; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding:max(16px, env(safe-area-inset-top)) 16px 32px; }
+  main { max-width:640px; margin:0 auto; }
+  h1 { font-size:24px; margin:8px 0 4px; }
+  .sub { color:var(--muted); margin:0 0 16px; font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
+  textarea, select { width:100%; font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  textarea { min-height:180px; resize:vertical; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > div { flex:1 1 140px; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .val { color:var(--muted); font-weight:400; }
+  .btns { display:flex; gap:10px; flex-wrap:wrap; margin-top:4px; }
+  button { font:inherit; font-weight:600; border:0; border-radius:12px; padding:12px 18px; cursor:pointer; background:var(--accent2); color:var(--accent); flex:1 1 100px; }
+  button.primary { background:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .meta { display:flex; justify-content:space-between; color:var(--muted); font-size:13px; margin-top:6px; }
+  #status { min-height:20px; font-size:14px; color:var(--muted); margin-top:10px; }
+  #status.err { color:var(--danger); }
+  progress { width:100%; height:8px; margin-top:8px; display:none; }
+  audio { width:100%; margin-top:10px; display:none; }
+  .note { font-size:13px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>LQ Text to Speech</h1>
+  <p class="sub">Paste text, pick a voice, then play or download the audio.</p>
+
+  <div class="card">
+    <label for="text">Your text</label>
+    <textarea id="text" placeholder="Dán văn bản vào đây… / Paste your text here…" lang="vi"></textarea>
+    <div class="meta"><span id="count">0 characters</span><a href="#" id="clear" style="color:var(--accent)">Clear</a></div>
+  </div>
+
+  <div class="card">
+    <label for="voice">Voice</label>
+    <select id="voice"></select>
+    <p class="note" id="voiceNote"></p>
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label for="rate">Speed <span class="val" id="rateV">1.0×</span></label>
+        <input id="rate" type="range" min="0.6" max="1.6" step="0.05" value="1">
+      </div>
+      <div id="pitchWrap">
+        <label for="pitch">Pitch <span class="val" id="pitchV">1.0</span></label>
+        <input id="pitch" type="range" min="0.5" max="1.5" step="0.05" value="1">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="btns">
+      <button class="primary" id="play">▶ Play</button>
+      <button id="stop">■ Stop</button>
+      <button id="download">⬇ Download</button>
+    </div>
+    <progress id="prog" max="100" value="0"></progress>
+    <div id="status"></div>
+    <audio id="player" controls playsinline></audio>
+  </div>
+</main>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const textEl = $('text'), voiceEl = $('voice'), statusEl = $('status'), prog = $('prog'), player = $('player');
+
+// ---- Piper (offline neural voices, run in the browser, can be downloaded as WAV) ----
+const PIPER = [
+  { id: 'vi_VN-vais1000-medium', label: 'Vietnamese — Vais1000 (medium, natural)' },
+  { id: 'vi_VN-25hours_single-low', label: 'Vietnamese — 25hours (low, faster)' },
+  { id: 'vi_VN-vivos-x_low', label: 'Vietnamese — Vivos (x-low, fastest)' },
+  { id: 'en_US-hfc_female-medium', label: 'English — US female (medium)' },
+  { id: 'en_US-ryan-medium', label: 'English — US male (medium)' },
+];
+let tts = null;
+async function loadPiper() {
+  if (!tts) tts = await import('https://cdn.jsdelivr.net/npm/@diffusionstudio/vits-web@1.0.3/+esm');
+  return tts;
+}
+
+// ---- Device voices (Web Speech API; play only) ----
+const synth = window.speechSynthesis;
+let deviceVoices = [];
+function loadDeviceVoices() {
+  if (!synth) return;
+  deviceVoices = synth.getVoices();
+  buildVoiceList();
+}
+function buildVoiceList() {
+  const prev = voiceEl.value;
+  voiceEl.innerHTML = '';
+  const g1 = document.createElement('optgroup');
+  g1.label = 'Downloadable voices (first use downloads ~20–60 MB)';
+  PIPER.forEach(v => g1.append(new Option(v.label, 'piper:' + v.id)));
+  voiceEl.append(g1);
+  if (deviceVoices.length) {
+    const vi = deviceVoices.filter(v => /^vi/i.test(v.lang));
+    const rest = deviceVoices.filter(v => !/^vi/i.test(v.lang));
+    const add = (label, list) => {
+      if (!list.length) return;
+      const g = document.createElement('optgroup'); g.label = label;
+      list.forEach(v => g.append(new Option(`${v.name} (${v.lang})`, 'dev:' + v.voiceURI)));
+      voiceEl.append(g);
+    };
+    add('This device — Vietnamese (play only)', vi);
+    add('This device — other languages (play only)', rest);
+  }
+  if ([...voiceEl.options].some(o => o.value === prev)) voiceEl.value = prev;
+  else if (deviceVoices.some(v => /^vi/i.test(v.lang))) voiceEl.selectedIndex = [...voiceEl.options].findIndex(o => o.value.startsWith('dev:') );
+  updateNote();
+}
+if (synth) { loadDeviceVoices(); synth.onvoiceschanged = loadDeviceVoices; }
+buildVoiceList();
+
+const isPiper = () => voiceEl.value.startsWith('piper:');
+function updateNote() {
+  $('voiceNote').textContent = isPiper()
+    ? 'Plays and downloads as a WAV file. Works offline after the first download.'
+    : 'Uses your phone/computer voice. It can play, but your browser does not allow saving its audio — pick a downloadable voice to save a file.';
+  $('pitchWrap').style.display = isPiper() ? 'none' : '';
+}
+voiceEl.addEventListener('change', updateNote);
+
+// ---- UI helpers ----
+function setStatus(msg, err=false) { statusEl.textContent = msg; statusEl.className = err ? 'err' : ''; }
+function setProg(p) { prog.style.display = p == null ? 'none' : 'block'; if (p != null) prog.value = p; }
+function busy(b) { ['play','download'].forEach(i => $(i).disabled = b); }
+textEl.addEventListener('input', () => { $('count').textContent = textEl.value.length.toLocaleString() + ' characters'; try { localStorage.setItem('lqtts-text', textEl.value); } catch(e){} });
+$('clear').onclick = e => { e.preventDefault(); textEl.value = ''; textEl.dispatchEvent(new Event('input')); stopAll(); };
+$('rate').oninput = () => { $('rateV').textContent = (+$('rate').value).toFixed(1) + '×'; player.playbackRate = +$('rate').value; };
+$('pitch').oninput = () => { $('pitchV').textContent = (+$('pitch').value).toFixed(1); };
+try { const t = localStorage.getItem('lqtts-text'); if (t) { textEl.value = t; textEl.dispatchEvent(new Event('input')); } } catch(e){}
+
+// ---- Generate with Piper (cached per text+voice) ----
+let cache = { key: '', blob: null, url: '' };
+async function generate() {
+  const text = textEl.value.trim();
+  if (!text) throw new Error('Please paste some text first.');
+  const voiceId = voiceEl.value.slice(6);
+  const key = voiceId + '|' + text;
+  if (cache.key === key && cache.blob) return cache;
+  setStatus('Loading voice engine…'); setProg(0);
+  const t = await loadPiper();
+  setStatus('Downloading voice (first time only)…');
+  await t.download(voiceId, p => { if (p && p.total) setProg(Math.round(p.loaded * 100 / p.total)); });
+  setStatus('Creating audio… long text can take a while.'); setProg(null);
+  const blob = await t.predict({ text, voiceId });
+  if (cache.url) URL.revokeObjectURL(cache.url);
+  cache = { key, blob, url: URL.createObjectURL(blob) };
+  return cache;
+}
+
+function stopAll() {
+  if (synth) synth.cancel();
+  player.pause();
+  setStatus('');
+}
+
+$('play').onclick = async () => {
+  stopAll();
+  const text = textEl.value.trim();
+  if (!text) return setStatus('Please paste some text first.', true);
+  if (isPiper()) {
+    busy(true);
+    try {
+      const c = await generate();
+      player.src = c.url; player.style.display = 'block'; player.playbackRate = +$('rate').value;
+      await player.play(); setStatus('Playing.');
+    } catch (e) { console.error(e); setStatus('Could not create audio: ' + (e.message || e) + ' (check your internet connection for the first download)', true); }
+    finally { busy(false); setProg(null); }
+  } else {
+    if (!synth) return setStatus('This browser has no built-in speech.', true);
+    const u = new SpeechSynthesisUtterance(text);
+    const v = deviceVoices.find(v => 'dev:' + v.voiceURI === voiceEl.value);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = +$('rate').value; u.pitch = +$('pitch').value;
+    u.onend = () => setStatus('Finished.');
+    u.onerror = () => setStatus('Speech failed on this device voice.', true);
+    synth.speak(u); setStatus('Playing…');
+  }
+};
+$('stop').onclick = stopAll;
+
+$('download').onclick = async () => {
+  if (!isPiper()) return setStatus('Pick a "Downloadable voice" at the top of the voice list to save an audio file.', true);
+  stopAll(); busy(true);
+  try {
+    const c = await generate();
+    const a = document.createElement('a');
+    a.href = c.url; a.download = 'lq-text-to-speech.wav';
+    document.body.append(a); a.click(); a.remove();
+    setStatus('Saved as lq-text-to-speech.wav');
+  } catch (e) { console.error(e); setStatus('Could not create audio: ' + (e.message || e), true); }
+  finally { busy(false); setProg(null); }
+};
+</script>
+</body>
+</html>
