@@ -21,7 +21,7 @@
   .sub { color:var(--muted); margin:0 0 16px; font-size:14px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
   label { display:block; font-weight:600; font-size:14px; margin-bottom:6px; }
-  textarea, select { width:100%; font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  textarea, select, input[type=text], input[type=password] { width:100%; font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:12px; }
   textarea { min-height:180px; resize:vertical; }
   .row { display:flex; gap:12px; flex-wrap:wrap; }
   .row > div { flex:1 1 140px; }
@@ -34,9 +34,10 @@
   .meta { display:flex; justify-content:space-between; color:var(--muted); font-size:13px; margin-top:6px; }
   #status { min-height:20px; font-size:14px; color:var(--muted); margin-top:10px; }
   #status.err { color:var(--danger); }
-  progress { width:100%; height:8px; margin-top:8px; display:none; }
   audio { width:100%; margin-top:10px; display:none; }
-  .note { font-size:13px; color:var(--muted); }
+  .note { font-size:13px; color:var(--muted); margin:8px 0 0; }
+  details summary { font-weight:600; cursor:pointer; }
+  details .row { margin-top:12px; }
 </style>
 </head>
 <body>
@@ -52,166 +53,178 @@
 
   <div class="card">
     <label for="voice">Voice</label>
-    <select id="voice"></select>
-    <p class="note" id="voiceNote"></p>
+    <select id="voice">
+      <optgroup label="Vietnamese">
+        <option value="vi-VN-NamMinhNeural|vi-VN">Nam Minh — male</option>
+        <option value="vi-VN-HoaiMyNeural|vi-VN">Hoài My — female</option>
+      </optgroup>
+      <optgroup label="English">
+        <option value="en-US-GuyNeural|en-US">Guy — male (US)</option>
+        <option value="en-US-AndrewNeural|en-US">Andrew — male (US)</option>
+        <option value="en-US-JennyNeural|en-US">Jenny — female (US)</option>
+        <option value="en-US-AriaNeural|en-US">Aria — female (US)</option>
+      </optgroup>
+    </select>
     <div class="row" style="margin-top:12px">
       <div>
         <label for="rate">Speed <span class="val" id="rateV">1.0×</span></label>
         <input id="rate" type="range" min="0.6" max="1.6" step="0.05" value="1">
       </div>
-      <div id="pitchWrap">
-        <label for="pitch">Pitch <span class="val" id="pitchV">1.0</span></label>
-        <input id="pitch" type="range" min="0.5" max="1.5" step="0.05" value="1">
+      <div>
+        <label for="pitch">Pitch <span class="val" id="pitchV">0%</span></label>
+        <input id="pitch" type="range" min="-30" max="30" step="5" value="0">
       </div>
     </div>
+    <p class="note">Tip: lower the pitch a bit for a deeper male voice.</p>
   </div>
 
   <div class="card">
     <div class="btns">
       <button class="primary" id="play">▶ Play</button>
       <button id="stop">■ Stop</button>
-      <button id="download">⬇ Download</button>
+      <button id="download">⬇ Download MP3</button>
     </div>
-    <progress id="prog" max="100" value="0"></progress>
     <div id="status"></div>
     <audio id="player" controls playsinline></audio>
   </div>
+
+  <div class="card">
+    <details id="settings">
+      <summary>Azure Speech key (one-time setup)</summary>
+      <div class="row">
+        <div style="flex-basis:100%">
+          <label for="key">Key</label>
+          <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your Azure Speech key">
+        </div>
+        <div style="flex-basis:100%">
+          <label for="region">Region</label>
+          <input id="region" type="text" autocapitalize="off" spellcheck="false" placeholder="eastus" value="eastus">
+        </div>
+      </div>
+      <div class="btns" style="margin-top:12px"><button id="saveKey">Save on this device</button><button id="forgetKey">Remove</button></div>
+      <p class="note">Your key stays only in this browser on this device. In Azure, create a free "Speech" resource, then copy KEY 1 and the Location/Region (for example eastus) from its Keys and Endpoint page.</p>
+    </details>
+  </div>
 </main>
 
-<script type="module">
+<script>
 const $ = id => document.getElementById(id);
-const textEl = $('text'), voiceEl = $('voice'), statusEl = $('status'), prog = $('prog'), player = $('player');
+const textEl = $('text'), statusEl = $('status'), player = $('player');
+const LS = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return ''; } return ''; };
 
-// ---- Piper (offline neural voices, run in the browser, can be downloaded as WAV) ----
-const PIPER = [
-  { id: 'vi_VN-vais1000-medium', label: 'Vietnamese — Vais1000 (medium, natural)' },
-  { id: 'vi_VN-25hours_single-low', label: 'Vietnamese — 25hours (low, faster)' },
-  { id: 'vi_VN-vivos-x_low', label: 'Vietnamese — Vivos (x-low, fastest)' },
-  { id: 'en_US-hfc_female-medium', label: 'English — US female (medium)' },
-  { id: 'en_US-ryan-medium', label: 'English — US male (medium)' },
-];
-let tts = null;
-async function loadPiper() {
-  if (!tts) tts = await import('https://cdn.jsdelivr.net/npm/@diffusionstudio/vits-web@1.0.3/+esm');
-  return tts;
-}
+function setStatus(msg, err = false) { statusEl.textContent = msg; statusEl.className = err ? 'err' : ''; }
+function busy(b) { $('play').disabled = b; $('download').disabled = b; }
 
-const isPiper = () => voiceEl.value.startsWith('piper:');
+// ---- saved values ----
+$('key').value = LS('lqtts-key');
+$('region').value = LS('lqtts-region') || 'eastus';
+if (!$('key').value) $('settings').open = true;
+const saved = LS('lqtts-text'); if (saved) textEl.value = saved;
+const sv = LS('lqtts-voice'); if (sv && [...$('voice').options].some(o => o.value === sv)) $('voice').value = sv;
+$('count').textContent = textEl.value.length.toLocaleString() + ' characters';
 
-// ---- Device voices (Web Speech API; play only) ----
-const synth = window.speechSynthesis;
-let deviceVoices = [];
-function loadDeviceVoices() {
-  if (!synth) return;
-  deviceVoices = synth.getVoices();
-  buildVoiceList();
-}
-function buildVoiceList() {
-  const prev = voiceEl.value;
-  voiceEl.innerHTML = '';
-  const g1 = document.createElement('optgroup');
-  g1.label = 'Downloadable voices (first use downloads ~20–60 MB)';
-  PIPER.forEach(v => g1.append(new Option(v.label, 'piper:' + v.id)));
-  voiceEl.append(g1);
-  if (deviceVoices.length) {
-    const vi = deviceVoices.filter(v => /^vi/i.test(v.lang));
-    const rest = deviceVoices.filter(v => !/^vi/i.test(v.lang));
-    const add = (label, list) => {
-      if (!list.length) return;
-      const g = document.createElement('optgroup'); g.label = label;
-      list.forEach(v => g.append(new Option(`${v.name} (${v.lang})`, 'dev:' + v.voiceURI)));
-      voiceEl.append(g);
-    };
-    add('This device — Vietnamese (play only)', vi);
-    add('This device — other languages (play only)', rest);
-  }
-  if ([...voiceEl.options].some(o => o.value === prev)) voiceEl.value = prev;
-  else if (deviceVoices.some(v => /^vi/i.test(v.lang))) voiceEl.selectedIndex = [...voiceEl.options].findIndex(o => o.value.startsWith('dev:') );
-  updateNote();
-}
-if (synth) { loadDeviceVoices(); synth.onvoiceschanged = loadDeviceVoices; }
-buildVoiceList();
-
-function updateNote() {
-  $('voiceNote').textContent = isPiper()
-    ? 'Plays and downloads as a WAV file. Works offline after the first download.'
-    : 'Uses your phone/computer voice. It can play, but your browser does not allow saving its audio — pick a downloadable voice to save a file.';
-  $('pitchWrap').style.display = isPiper() ? 'none' : '';
-}
-voiceEl.addEventListener('change', updateNote);
-
-// ---- UI helpers ----
-function setStatus(msg, err=false) { statusEl.textContent = msg; statusEl.className = err ? 'err' : ''; }
-function setProg(p) { prog.style.display = p == null ? 'none' : 'block'; if (p != null) prog.value = p; }
-function busy(b) { ['play','download'].forEach(i => $(i).disabled = b); }
-textEl.addEventListener('input', () => { $('count').textContent = textEl.value.length.toLocaleString() + ' characters'; try { localStorage.setItem('lqtts-text', textEl.value); } catch(e){} });
+textEl.addEventListener('input', () => { $('count').textContent = textEl.value.length.toLocaleString() + ' characters'; LS('lqtts-text', textEl.value); });
 $('clear').onclick = e => { e.preventDefault(); textEl.value = ''; textEl.dispatchEvent(new Event('input')); stopAll(); };
-$('rate').oninput = () => { $('rateV').textContent = (+$('rate').value).toFixed(1) + '×'; player.playbackRate = +$('rate').value; };
-$('pitch').oninput = () => { $('pitchV').textContent = (+$('pitch').value).toFixed(1); };
-try { const t = localStorage.getItem('lqtts-text'); if (t) { textEl.value = t; textEl.dispatchEvent(new Event('input')); } } catch(e){}
+$('voice').onchange = () => LS('lqtts-voice', $('voice').value);
+$('rate').oninput = () => { $('rateV').textContent = (+$('rate').value).toFixed(2).replace(/0$/, '') + '×'; };
+$('pitch').oninput = () => { const p = +$('pitch').value; $('pitchV').textContent = (p > 0 ? '+' : '') + p + '%'; };
+$('saveKey').onclick = () => {
+  const k = $('key').value.trim(), r = $('region').value.trim().toLowerCase();
+  if (!k || !r) return setStatus('Enter both the key and the region.', true);
+  LS('lqtts-key', k); LS('lqtts-region', r); $('region').value = r;
+  $('settings').open = false; setStatus('Key saved on this device.');
+};
+$('forgetKey').onclick = () => { LS('lqtts-key', null); $('key').value = ''; setStatus('Key removed from this device.'); };
 
-// ---- Generate with Piper (cached per text+voice) ----
+// ---- text → chunks (keep each request small) ----
+function chunkText(text, max = 2500) {
+  const parts = text.replace(/\r/g, '').split(/(?<=[.!?…。]\s|\n)/);
+  const out = []; let cur = '';
+  for (let p of parts) {
+    while (p.length > max) { // very long sentence: split on spaces
+      let cut = p.lastIndexOf(' ', max); if (cut < 1) cut = max;
+      if (cur) { out.push(cur); cur = ''; }
+      out.push(p.slice(0, cut)); p = p.slice(cut);
+    }
+    if ((cur + p).length > max) { out.push(cur); cur = p; } else cur += p;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map(s => s.trim()).filter(Boolean);
+}
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+async function synth(chunk, voice, lang, rate, pitch, key, region) {
+  const rateStr = (rate >= 1 ? '+' : '') + Math.round((rate - 1) * 100) + '%';
+  const pitchStr = (pitch >= 0 ? '+' : '') + pitch + '%';
+  const ssml = `<speak version="1.0" xml:lang="${lang}"><voice name="${voice}"><prosody rate="${rateStr}" pitch="${pitchStr}">${esc(chunk)}</prosody></voice></speak>`;
+  const res = await fetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    method: 'POST',
+    headers: {
+      'Ocp-Apim-Subscription-Key': key,
+      'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3'
+    },
+    body: ssml
+  });
+  if (!res.ok) {
+    const hint = res.status === 401 ? 'The key or region looks wrong.'
+      : res.status === 403 ? 'Access denied — check the key, region, and that the free quota is not used up.'
+      : res.status === 429 ? 'Too many requests — wait a moment and try again.' : '';
+    throw new Error(`Azure error ${res.status}. ${hint}`.trim());
+  }
+  return await res.blob();
+}
+
+// ---- generate (cached per text + settings) ----
 let cache = { key: '', blob: null, url: '' };
 async function generate() {
   const text = textEl.value.trim();
   if (!text) throw new Error('Please paste some text first.');
-  const voiceId = voiceEl.value.slice(6);
-  const key = voiceId + '|' + text;
-  if (cache.key === key && cache.blob) return cache;
-  setStatus('Loading voice engine…'); setProg(0);
-  const t = await loadPiper();
-  setStatus('Downloading voice (first time can take a minute)…');
-  // predict() fetches the voice itself and works even where Safari cannot cache it
-  const blob = await t.predict({ text, voiceId }, p => {
-    if (p && p.total) { setProg(Math.round(p.loaded * 100 / p.total)); if (p.loaded >= p.total) { setStatus('Creating audio… long text can take a while.'); setProg(null); } }
-  });
+  const key = LS('lqtts-key'), region = LS('lqtts-region') || 'eastus';
+  if (!key) { $('settings').open = true; throw new Error('Add your Azure Speech key first (see the box at the bottom).'); }
+  const [voice, lang] = $('voice').value.split('|');
+  const rate = +$('rate').value, pitch = +$('pitch').value;
+  const ck = [voice, rate, pitch, text].join('|');
+  if (cache.key === ck && cache.blob) return cache;
+  const chunks = chunkText(text);
+  const blobs = [];
+  for (let i = 0; i < chunks.length; i++) {
+    setStatus(chunks.length > 1 ? `Creating audio… part ${i + 1} of ${chunks.length}` : 'Creating audio…');
+    blobs.push(await synth(chunks[i], voice, lang, rate, pitch, key, region));
+  }
+  const blob = new Blob(blobs, { type: 'audio/mpeg' });
   if (cache.url) URL.revokeObjectURL(cache.url);
-  cache = { key, blob, url: URL.createObjectURL(blob) };
+  cache = { key: ck, blob, url: URL.createObjectURL(blob) };
   return cache;
 }
+const explain = e => /Failed to fetch|NetworkError|Load failed/i.test(e.message || '')
+  ? 'Could not reach Azure. Check your internet connection and that the region is spelled right (for example eastus).'
+  : (e.message || String(e));
 
-function stopAll() {
-  if (synth) synth.cancel();
-  player.pause();
-  setStatus('');
-}
+function stopAll() { player.pause(); }
 
 $('play').onclick = async () => {
-  stopAll();
-  const text = textEl.value.trim();
-  if (!text) return setStatus('Please paste some text first.', true);
-  if (isPiper()) {
-    busy(true);
-    try {
-      const c = await generate();
-      player.src = c.url; player.style.display = 'block'; player.playbackRate = +$('rate').value;
-      await player.play(); setStatus('Playing.');
-    } catch (e) { console.error(e); setStatus('Could not create audio: ' + (e.message || e) + ' (check your internet connection for the first download)', true); }
-    finally { busy(false); setProg(null); }
-  } else {
-    if (!synth) return setStatus('This browser has no built-in speech.', true);
-    const u = new SpeechSynthesisUtterance(text);
-    const v = deviceVoices.find(v => 'dev:' + v.voiceURI === voiceEl.value);
-    if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = +$('rate').value; u.pitch = +$('pitch').value;
-    u.onend = () => setStatus('Finished.');
-    u.onerror = () => setStatus('Speech failed on this device voice.', true);
-    synth.speak(u); setStatus('Playing…');
-  }
+  stopAll(); busy(true);
+  try {
+    const c = await generate();
+    player.src = c.url; player.style.display = 'block';
+    await player.play(); setStatus('Playing.');
+  } catch (e) { console.error(e); setStatus(explain(e), true); }
+  finally { busy(false); }
 };
-$('stop').onclick = stopAll;
+$('stop').onclick = () => { stopAll(); setStatus(''); };
 
 $('download').onclick = async () => {
-  if (!isPiper()) return setStatus('Pick a "Downloadable voice" at the top of the voice list to save an audio file.', true);
   stopAll(); busy(true);
   try {
     const c = await generate();
     const a = document.createElement('a');
-    a.href = c.url; a.download = 'lq-text-to-speech.wav';
+    a.href = c.url; a.download = 'lq-text-to-speech.mp3';
     document.body.append(a); a.click(); a.remove();
-    setStatus('Saved as lq-text-to-speech.wav');
-  } catch (e) { console.error(e); setStatus('Could not create audio: ' + (e.message || e), true); }
-  finally { busy(false); setProg(null); }
+    player.src = c.url; player.style.display = 'block';
+    setStatus('Done. If your iPhone only plays it, tap the audio’s ⋯ or Share button to save.');
+  } catch (e) { console.error(e); setStatus(explain(e), true); }
+  finally { busy(false); }
 };
 </script>
 </body>
